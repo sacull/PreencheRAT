@@ -41,6 +41,10 @@ def _validar_hora(v: str) -> bool:
     return bool(re.match(r"^\d{2}:\d{2}$", v))
 
 
+def _validar_data(v: str) -> bool:
+    return bool(re.match(r"^\d{2}/\d{2}/\d{2,4}$", v))
+
+
 def _separar_em_linhas(texto: str, max_chars: int = 90) -> list[str]:
     """Divide texto longo em até 2 linhas para caber nas caixas do formulário."""
     if len(texto) <= max_chars:
@@ -87,6 +91,12 @@ def coletar_dados() -> dict:
         "  Nome do técnico              : ", obrigatorio=False)
 
     print()
+    d["data_chamado"] = _perguntar(
+        "  Data do chamado (DD/MM/AA)   : ",
+        obrigatorio=False,
+        validador=lambda v: not v or _validar_data(v))
+
+    print()
     print("  Horários  (formato HH:MM  —  ex: 08:30)")
     d["hora_inicio"] = _perguntar(
         "  Hora de início               : ",
@@ -114,6 +124,7 @@ def coletar_dados() -> dict:
     print(f"  Endereço  : {d['endereco']  or '(não informado)'}")
     print(f"  Contato   : {d['contato']   or '(não informado)'}")
     print(f"  Técnico   : {d['nome_tecnico'] or '(não informado)'}")
+    print(f"  Data      : {d['data_chamado'] or '(não informado)'}")
     print(f"  Início    : {d['hora_inicio'] or '(não informado)'}")
     print(f"  Término   : {d['hora_fim']   or '(não informado)'}")
     print(f"  Problema  : {d['problema']   or '(não informado)'}")
@@ -163,6 +174,7 @@ def preencher_rat(pdf_entrada: str, pdf_saida: str, d: dict) -> None:
     add(0, cliente,                  128.0, 261.1, 334.0, 273.0, 8)     # Responsável Local
     add(0, d["contato"],             378.0, 261.1, 559.0, 273.0, 8)     # Contato
     add(0, d["nome_tecnico"],         75.0, 657.9, 479.0, 669.5)        # Técnico
+    add(0, d["data_chamado"],         61.0, 776.1, 113.8, 787.2)        # Data
     add(0, cliente,                  107.0, 717.1, 480.0, 728.5)        # Cliente Ciente
 
     # ── Página 2 ───────────────────────────────────────────────────────
