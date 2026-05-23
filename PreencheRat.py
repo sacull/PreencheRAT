@@ -3,8 +3,7 @@
 Preenchedor de RAT - Relatório de Atendimento Técnico (Oi Soluções)
 Solicita os dados via terminal e gera o PDF preenchido.
 
-Dependências:
-    pip install pypdf
+Dependência:  pip install pypdf
 
 Uso:
     python preencher_rat.py
@@ -17,26 +16,19 @@ import json
 import argparse
 import os
 import re
-from pathlib import Path
 from datetime import datetime
 
 
 # ---------------------------------------------------------------------------
-# Validação de entradas
+# Helpers de input
 # ---------------------------------------------------------------------------
 
-def validar_hora(texto: str) -> bool:
-    """Valida formato HH:MM."""
-    return bool(re.match(r"^\d{2}:\d{2}$", texto))
-
-
-def perguntar(prompt: str, obrigatorio: bool = True, validador=None) -> str:
-    """Exibe prompt e lê input com validação."""
+def _perguntar(prompt: str, obrigatorio: bool = True, validador=None) -> str:
     while True:
         valor = input(prompt).strip()
         if not valor:
             if not obrigatorio:
-                return valor
+                return ""
             print("  ⚠  Campo obrigatório. Por favor, informe um valor.")
             continue
         if validador and not validador(valor):
@@ -45,17 +37,102 @@ def perguntar(prompt: str, obrigatorio: bool = True, validador=None) -> str:
         return valor
 
 
+def _validar_hora(v: str) -> bool:
+    return bool(re.match(r"^\d{2}:\d{2}$", v))
+
+
+def _separar_em_linhas(texto: str, max_chars: int = 90) -> list[str]:
+    """Divide texto longo em até 2 linhas para caber nas caixas do formulário."""
+    if len(texto) <= max_chars:
+        return [texto, ""]
+    # Tenta quebrar num espaço próximo ao limite
+    corte = texto.rfind(" ", 0, max_chars)
+    if corte == -1:
+        corte = max_chars
+    return [texto[:corte].strip(), texto[corte:].strip()]
+
+
 # ---------------------------------------------------------------------------
-# Lógica de preenchimento do PDF
+# Coleta de dados
 # ---------------------------------------------------------------------------
 
-def preencher_rat(
-    pdf_entrada: str,
-    pdf_saida: str,
-    dados: dict,
-) -> None:
-    """Sobrepõe os dados no PDF usando anotações FreeText."""
+def coletar_dados() -> dict:
+    sep = "─" * 57
 
+    print()
+    print("╔" + "═" * 55 + "╗")
+    print("║   PREENCHEDOR DE RAT — Oi Soluções / maminfo        ║")
+    print("╚" + "═" * 55 + "╝")
+    print()
+    print(sep)
+    print("  Informe os dados do chamado  (Enter = campo vazio)")
+    print(sep)
+    print()
+
+    d = {}
+
+    d["numero_chamado"] = _perguntar(
+        "  Número do chamado (Bilhete)  : ", obrigatorio=True)
+
+    d["nome_cliente"] = _perguntar(
+        "  Nome do cliente              : ", obrigatorio=True)
+
+    d["endereco"] = _perguntar(
+        "  Endereço (Ponta A)           : ", obrigatorio=False)
+
+    d["contato"] = _perguntar(
+        "  Contato do cliente           : ", obrigatorio=False)
+
+    d["nome_tecnico"] = _perguntar(
+        "  Nome do técnico              : ", obrigatorio=False)
+
+    print()
+    print("  Horários  (formato HH:MM  —  ex: 08:30)")
+    d["hora_inicio"] = _perguntar(
+        "  Hora de início               : ",
+        obrigatorio=False,
+        validador=lambda v: not v or _validar_hora(v))
+
+    d["hora_fim"] = _perguntar(
+        "  Hora de término             : ",
+        obrigatorio=False,
+        validador=lambda v: not v or _validar_hora(v))
+
+    print()
+    print("  Detalhes do chamado (descreva o problema encontrado)")
+    print("  Dica: textos longos são divididos automaticamente em 2 linhas")
+    d["problema"] = _perguntar(
+        "  Detalhes                     : ", obrigatorio=False)
+
+    # Resumo
+    print()
+    print(sep)
+    print("  RESUMO")
+    print(sep)
+    print(f"  Chamado   : {d['numero_chamado']}")
+    print(f"  Cliente   : {d['nome_cliente']}")
+    print(f"  Endereço  : {d['endereco']  or '(não informado)'}")
+    print(f"  Contato   : {d['contato']   or '(não informado)'}")
+    print(f"  Técnico   : {d['nome_tecnico'] or '(não informado)'}")
+    print(f"  Início    : {d['hora_inicio'] or '(não informado)'}")
+    print(f"  Término   : {d['hora_fim']   or '(não informado)'}")
+    print(f"  Problema  : {d['problema']   or '(não informado)'}")
+    print(sep)
+    print()
+
+    ok = input("  Confirmar e gerar PDF? [S/n]: ").strip().lower()
+    if ok not in ("", "s", "sim", "y", "yes"):
+        print("\n  Operação cancelada.\n")
+        sys.exit(0)
+
+    return d
+
+
+# ---------------------------------------------------------------------------
+# Preenchimento do PDF
+# ---------------------------------------------------------------------------
+
+def preencher_rat(pdf_entrada: str, pdf_saida: str, d: dict) -> None:
     try:
         from pypdf import PdfReader, PdfWriter
         from pypdf.annotations import FreeText
@@ -63,168 +140,67 @@ def preencher_rat(
         print("\n❌  Dependência não encontrada. Instale com:\n    pip install pypdf\n")
         sys.exit(1)
 
-    # ------------------------------------------------------------------
-    # Mapa de campos: cada entrada define onde o texto vai cair no PDF.
-    # Coordenadas em pontos PDF (595.32 x 841.92 = A4 portrait).
-    # Sistema de coordenadas: y=0 no TOPO da página, y cresce para baixo.
-    # ------------------------------------------------------------------
-    PDF_W = 595.32
-    PDF_H = 841.92
+    cliente = d["nome_cliente"]
+    linha1_prob, linha2_prob = _separar_em_linhas(d.get("problema", ""))
 
+    # ------------------------------------------------------------------
+    # Mapa de campos
+    # Coordenadas em pontos PDF (sistema y=0 no TOPO, y cresce para baixo).
+    # Formato: (page_idx, texto, left, top, right, bottom, font_size)
+    # ------------------------------------------------------------------
     campos = []
 
-    # Nome do cliente
-    if dados.get("nome_cliente"):
-        campos.append({
-            "pagina": 0,               # página 0 = primeira
-            "texto": dados["nome_cliente"],
-            # entry_bounding_box em coords PDF "top-down"
-            "box": (76.0, 96.6, 298.0, 108.5),
-            "tamanho": 9,
-        })
+    def add(pagina, texto, left, top, right, bottom, fs=9):
+        if texto:
+            campos.append((pagina, texto, left, top, right, bottom, fs))
 
-    # Número do chamado (Bilhete)
-    if dados.get("numero_chamado"):
-        campos.append({
-            "pagina": 0,
-            "texto": dados["numero_chamado"],
-            "box": (402.0, 96.6, 559.0, 108.5),
-            "tamanho": 9,
-        })
+    # ── Página 1 ───────────────────────────────────────────────────────
+    add(0, cliente,                   76.0, 96.6,  298.0, 108.5)        # Cliente (topo)
+    add(0, d["numero_chamado"],      402.0, 96.6,  559.0, 108.5)        # Número do Bilhete
+    add(0, d["hora_inicio"],         103.0, 124.1, 167.0, 136.0)        # Horário Início
+    add(0, d["hora_fim"],            263.0, 124.1, 400.0, 136.0)        # Horário Término
+    add(0, d["endereco"],            121.0, 206.3, 393.0, 218.0, 8)     # Endereço ponta A
+    add(0, cliente,                  128.0, 261.1, 334.0, 273.0, 8)     # Responsável Local
+    add(0, d["contato"],             378.0, 261.1, 559.0, 273.0, 8)     # Contato
+    add(0, d["nome_tecnico"],         75.0, 657.9, 479.0, 669.5)        # Técnico
+    add(0, cliente,                  107.0, 717.1, 480.0, 728.5)        # Cliente Ciente
 
-    # Horário de início
-    if dados.get("hora_inicio"):
-        campos.append({
-            "pagina": 0,
-            "texto": dados["hora_inicio"],
-            "box": (103.0, 124.1, 167.0, 136.0),
-            "tamanho": 9,
-        })
-
-    # Horário de término
-    if dados.get("hora_fim"):
-        campos.append({
-            "pagina": 0,
-            "texto": dados["hora_fim"],
-            "box": (263.0, 124.1, 400.0, 136.0),
-            "tamanho": 9,
-        })
-
-    # Endereço (ponta A)
-    if dados.get("endereco"):
-        campos.append({
-            "pagina": 0,
-            "texto": dados["endereco"],
-            "box": (121.0, 206.3, 393.0, 218.0),
-            "tamanho": 8,
-        })
+    # ── Página 2 ───────────────────────────────────────────────────────
+    add(1, linha1_prob,               38.0, 585.0, 557.0, 608.0, 8)     # Problema linha 1
+    add(1, linha2_prob,               38.0, 610.0, 557.0, 630.0, 8)     # Problema linha 2
 
     # ------------------------------------------------------------------
-    # Escreve no PDF
+    # Escreve as anotações no PDF
     # ------------------------------------------------------------------
     reader = PdfReader(pdf_entrada)
     writer = PdfWriter()
     writer.append(reader)
 
-    def _to_pypdf_rect(box, pdf_h):
-        """Converte (left, top, right, bottom) top-down → pypdf bottom-up."""
-        left, top, right, bottom = box
-        # pypdf usa y=0 na base da página
-        return (left, pdf_h - bottom, right, pdf_h - top)
-
     total = 0
-    for campo in campos:
-        pagina_idx = campo["pagina"]
-        mediabox = reader.pages[pagina_idx].mediabox
-        page_h = float(mediabox.height)
+    for (pagina_idx, texto, left, top_pdf, right, bottom_pdf, fs) in campos:
+        if not texto:
+            continue
+        page_h = float(reader.pages[pagina_idx].mediabox.height)
+        # pypdf usa y=0 na base: converter top-down → bottom-up
+        rect = (left, page_h - bottom_pdf, right, page_h - top_pdf)
 
-        rect = _to_pypdf_rect(campo["box"], page_h)
-
-        annotation = FreeText(
-            text=campo["texto"],
+        ann = FreeText(
+            text=texto,
             rect=rect,
             font="Helvetica",
-            font_size=f"{campo['tamanho']}pt",
+            font_size=f"{fs}pt",
             font_color="000000",
             border_color=None,
             background_color=None,
         )
-        writer.add_annotation(page_number=pagina_idx, annotation=annotation)
+        writer.add_annotation(page_number=pagina_idx, annotation=ann)
         total += 1
 
     with open(pdf_saida, "wb") as f:
         writer.write(f)
 
-    print(f"\n✅  PDF gerado com sucesso: {pdf_saida}")
+    print(f"\n✅  PDF gerado: {pdf_saida}")
     print(f"   {total} campo(s) preenchido(s).\n")
-
-
-# ---------------------------------------------------------------------------
-# Interface de terminal
-# ---------------------------------------------------------------------------
-
-def coletar_dados() -> dict:
-    """Solicita os dados ao usuário via terminal."""
-
-    separador = "─" * 55
-
-    print()
-    print("╔" + "═" * 53 + "╗")
-    print("║  PREENCHEDOR DE RAT — Oi Soluções / maminfo       ║")
-    print("╚" + "═" * 53 + "╝")
-    print()
-    print(separador)
-    print(" Informe os dados do chamado (Enter = campo vazio)")
-    print(separador)
-    print()
-
-    dados = {}
-
-    dados["numero_chamado"] = perguntar(
-        "  Número do chamado (Bilhete) : ", obrigatorio=True
-    )
-
-    dados["nome_cliente"] = perguntar(
-        "  Nome do cliente             : ", obrigatorio=True
-    )
-
-    dados["endereco"] = perguntar(
-        "  Endereço (Ponta A)          : ", obrigatorio=False
-    )
-
-    print()
-    print(f"  Horários  (formato HH:MM, ex: 08:30)")
-
-    dados["hora_inicio"] = perguntar(
-        "  Hora de início              : ",
-        obrigatorio=False,
-        validador=lambda v: validar_hora(v) or not v,
-    )
-
-    dados["hora_fim"] = perguntar(
-        "  Hora de término            : ",
-        obrigatorio=False,
-        validador=lambda v: validar_hora(v) or not v,
-    )
-
-    print()
-    print(separador)
-    print("  RESUMO")
-    print(separador)
-    print(f"  Chamado   : {dados['numero_chamado']}")
-    print(f"  Cliente   : {dados['nome_cliente']}")
-    print(f"  Endereço  : {dados['endereco'] or '(não informado)'}")
-    print(f"  Início    : {dados['hora_inicio'] or '(não informado)'}")
-    print(f"  Término   : {dados['hora_fim'] or '(não informado)'}")
-    print(separador)
-    print()
-
-    confirma = input("  Confirmar e gerar PDF? [S/n]: ").strip().lower()
-    if confirma not in ("", "s", "sim", "y", "yes"):
-        print("\n  Operação cancelada.\n")
-        sys.exit(0)
-
-    return dados
 
 
 # ---------------------------------------------------------------------------
@@ -233,42 +209,28 @@ def coletar_dados() -> dict:
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Preenche a RAT (Relatório de Atendimento Técnico) da Oi via terminal."
-    )
-    parser.add_argument(
-        "--entrada", "-i",
-        default="rat_oi.pdf",
-        help="Caminho do PDF modelo (padrão: rat_oi.pdf)",
-    )
-    parser.add_argument(
-        "--saida", "-o",
-        default=None,
-        help="Caminho do PDF de saída (padrão: rat_CHAMADO_DATA.pdf)",
-    )
+        description="Preenche a RAT da Oi via terminal.")
+    parser.add_argument("--entrada", "-i", default="rat_oi.pdf",
+                        help="PDF modelo (padrão: rat_oi.pdf)")
+    parser.add_argument("--saida", "-o", default=None,
+                        help="PDF de saída (padrão: rat_<chamado>_<data>.pdf)")
     args = parser.parse_args()
 
-    # Verifica se o arquivo de entrada existe
     if not os.path.isfile(args.entrada):
         print(f"\n❌  Arquivo não encontrado: {args.entrada}")
-        print(f"    Coloque o arquivo 'rat_oi.pdf' na mesma pasta do script")
-        print(f"    ou informe o caminho com --entrada <arquivo.pdf>\n")
+        print("    Coloque 'rat_oi.pdf' na mesma pasta do script ou use --entrada <arquivo>\n")
         sys.exit(1)
 
     dados = coletar_dados()
 
-    # Nome de saída padrão: rat_<numero>_<data>.pdf
     if args.saida:
-        pdf_saida = args.saida
+        saida = args.saida
     else:
-        numero_safe = re.sub(r"[^A-Za-z0-9_-]", "_", dados["numero_chamado"])
-        data_hoje = datetime.now().strftime("%Y%m%d_%H%M")
-        pdf_saida = f"rat_{numero_safe}_{data_hoje}.pdf"
+        num_safe = re.sub(r"[^A-Za-z0-9_-]", "_", dados["numero_chamado"])
+        data_hora = datetime.now().strftime("%Y%m%d_%H%M")
+        saida = f"rat_{num_safe}_{data_hora}.pdf"
 
-    preencher_rat(
-        pdf_entrada=args.entrada,
-        pdf_saida=pdf_saida,
-        dados=dados,
-    )
+    preencher_rat(args.entrada, saida, dados)
 
 
 if __name__ == "__main__":
